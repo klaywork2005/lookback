@@ -1,0 +1,286 @@
+{
+  "n": 170800,
+  "profiles": 3014,
+  "edges": 5175783446,
+  "density": 0.35484027152559305,
+  "components": [
+    170800
+  ],
+  "cut_movies": [],
+  "all_communities_connected": true,
+  "runs": [
+    {
+      "method": "Leiden",
+      "seed": 42,
+      "groups": 4,
+      "q": 0.39627390998358875,
+      "ari": 1.0
+    },
+    {
+      "method": "Leiden",
+      "seed": 7,
+      "groups": 4,
+      "q": 0.39627390998358875,
+      "ari": 1.0
+    },
+    {
+      "method": "Leiden",
+      "seed": 2026,
+      "groups": 4,
+      "q": 0.39627390998358875,
+      "ari": 1.0
+    },
+    {
+      "method": "Louvain",
+      "seed": 42,
+      "groups": 4,
+      "q": 0.3964871344427089,
+      "ari": 0.9795468754335775
+    }
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "n": 58248,
+      "mean": 5.98428188092295,
+      "median": 6.1,
+      "median_votes": 13.0,
+      "genres": {
+        "Drama": 57907,
+        "Romance": 10009,
+        "Thriller": 7832,
+        "Crime": 7346,
+        "Action": 5041,
+        "TV Movie": 4200,
+        "History": 3966,
+        "War": 3122,
+        "Mystery": 2966,
+        "Adventure": 2233,
+        "Family": 1872,
+        "Fantasy": 1697,
+        "Music": 1519,
+        "Horror": 1480,
+        "Science Fiction": 1347,
+        "Animation": 897,
+        "Western": 746
+      },
+      "sensitivity": [
+        {
+          "cutoff": 5,
+          "n": 58248,
+          "mean": 5.98428188092295
+        },
+        {
+          "cutoff": 20,
+          "n": 21773,
+          "mean": 6.392416984338401
+        },
+        {
+          "cutoff": 100,
+          "n": 7680,
+          "mean": 6.751775520833333
+        },
+        {
+          "cutoff": 1000,
+          "n": 1532,
+          "mean": 7.11907637075718
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "n": 52623,
+      "mean": 5.877586321570416,
+      "median": 6.0,
+      "median_votes": 16,
+      "genres": {
+        "Comedy": 51347,
+        "Drama": 13605,
+        "Romance": 11592,
+        "Family": 4850,
+        "Animation": 4762,
+        "TV Movie": 3450,
+        "Action": 3328,
+        "Crime": 2876,
+        "Fantasy": 2726,
+        "Adventure": 2701,
+        "Horror": 2525,
+        "Music": 2324,
+        "Science Fiction": 1756,
+        "Thriller": 988,
+        "Mystery": 913,
+        "Western": 569,
+        "Documentary": 530,
+        "War": 396,
+        "History": 357
+      },
+      "sensitivity": [
+        {
+          "cutoff": 5,
+          "n": 52623,
+          "mean": 5.877586321570416
+        },
+        {
+          "cutoff": 20,
+          "n": 23186,
+          "mean": 6.153547442422151
+        },
+        {
+          "cutoff": 100,
+          "n": 8339,
+          "mean": 6.370311907902626
+        },
+        {
+          "cutoff": 1000,
+          "n": 1606,
+          "mean": 6.652067247820672
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "n": 40614,
+      "mean": 5.54321728960457,
+      "median": 5.667,
+      "median_votes": 16.0,
+      "genres": {
+        "Thriller": 15246,
+        "Horror": 14560,
+        "Action": 10636,
+        "Animation": 6210,
+        "Crime": 5933,
+        "Science Fiction": 5892,
+        "Adventure": 5771,
+        "Mystery": 5062,
+        "Fantasy": 4430,
+        "Family": 3491,
+        "TV Movie": 3097,
+        "Western": 1778,
+        "Romance": 1489,
+        "Drama": 1485,
+        "Comedy": 619,
+        "War": 608,
+        "History": 477,
+        "Music": 470,
+        "Documentary": 18
+      },
+      "sensitivity": [
+        {
+          "cutoff": 5,
+          "n": 40614,
+          "mean": 5.54321728960457
+        },
+        {
+          "cutoff": 20,
+          "n": 18332,
+          "mean": 5.8048936286275366
+        },
+        {
+          "cutoff": 100,
+          "n": 7072,
+          "mean": 6.229190893665159
+        },
+        {
+          "cutoff": 1000,
+          "n": 1841,
+          "mean": 6.630877240630093
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "n": 19315,
+      "mean": 6.554063888169816,
+      "median": 6.7,
+      "median_votes": 9,
+      "genres": {
+        "Documentary": 18275,
+        "Music": 2850,
+        "History": 1166,
+        "TV Movie": 799,
+        "Drama": 738,
+        "Crime": 365,
+        "War": 348,
+        "Animation": 224,
+        "Family": 188,
+        "Romance": 160,
+        "Horror": 158,
+        "Adventure": 123,
+        "Comedy": 93,
+        "Mystery": 87,
+        "Fantasy": 73,
+        "Science Fiction": 71,
+        "Action": 62,
+        "Thriller": 32,
+        "Western": 24
+      },
+      "sensitivity": [
+        {
+          "cutoff": 5,
+          "n": 19315,
+          "mean": 6.554063888169816
+        },
+        {
+          "cutoff": 20,
+          "n": 4377,
+          "mean": 6.8412522275531185
+        },
+        {
+          "cutoff": 100,
+          "n": 697,
+          "mean": 7.203309899569584
+        },
+        {
+          "cutoff": 1000,
+          "n": 25,
+          "mean": 7.42696
+        }
+      ]
+    }
+  ],
+  "genres": [
+    "Action",
+    "Adventure",
+    "Animation",
+    "Comedy",
+    "Crime",
+    "Documentary",
+    "Drama",
+    "Family",
+    "Fantasy",
+    "History",
+    "Horror",
+    "Music",
+    "Mystery",
+    "Romance",
+    "Science Fiction",
+    "TV Movie",
+    "Thriller",
+    "War",
+    "Western"
+  ],
+  "sources": {
+    "tmdb": 162188,
+    "azure": 8612
+  },
+  "median_votes": 14.0,
+  "low_votes": 103132,
+  "sample_sources": 192,
+  "incidences": 338883,
+  "profile_edges": 3055471,
+  "degree": {
+    "movie": "60 Seconds of Solitude in Year Zero",
+    "value": 157776,
+    "ties": 1
+  },
+  "strength": {
+    "movie": "The Truman Show",
+    "value": 47220.68809523819,
+    "ties": 6582
+  },
+  "estimated_betweenness": {
+    "movie": "Hackers Wanted",
+    "value": 0.001495218831022397,
+    "ties": 1
+  }
+}

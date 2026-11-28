@@ -1,139 +1,50 @@
-# LookBack
+# Movie Clusters by Shared Genres
 
-LookBack selects a movie from local TMDB data by genre and category.
+CSCI 4150 course project. The collection lives in `data/movies.sqlite3`. Each movie has a TMDB ID, title, vote average, vote count, source, and one or more genres. You can open the file offline in a SQLite browser.
 
-## Technology
+The November 27, 2026 collection contains **170,800 distinct movies** across 19 genres. Of the 10,000 original Azure records, 8,612 met the criteria. TMDB supplied another 162,188 distinct titles by movie ID. The minimum stored vote count is five. SQLite's integrity and foreign-key checks passed.
 
-The client uses React, TypeScript, Vite, and Tailwind CSS.
+## Collect the movies
 
-The server uses Django, PostgreSQL, tmdbsimple, and Docker.
-
-## Structure
-
-```text
-api          Models, filters, endpoints, TMDB services, and import commands
-lookback     Django settings and root URL configuration
-templates    React and Vite client
-manage.py    Django command entry point
-compose.yaml PostgreSQL service
-```
-
-## Environment
-
-Copy `.env.example` to `.env`.
-
-Set `POSTGRES_PASSWORD`, `DJANGO_SECRET_KEY`, and `TMDB_ACCESS_TOKEN`.
-
-Do not commit `.env`.
-
-## Python setup
-
-Run from the project root.
+From PowerShell in this directory, use Python 3.10 or newer with SQLite 3.37 or newer.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-## Database setup
+Fill in the local `.env` file. In Azure, use the PostgreSQL server's hostname, port (usually 5432), database name, username, and password. The connection uses TLS with certificate and hostname verification. The account needs permission to connect and select from `public.api_movie`, `public.api_genre`, and `public.api_movie_genres`. The server must be reachable from this computer. For TMDB, supply the API Read Access Token.
 
 ```powershell
-docker compose up -d
-python manage.py migrate
-python manage.py createsuperuser
+.\.venv\Scripts\python.exe import_movies.py collect
+.\.venv\Scripts\python.exe import_movies.py status
 ```
 
-PostgreSQL uses host port `5433` and container port `5432`.
+`collect` copies the eligible Azure movies in one read-only query, then fetches all pages of qualifying TMDB Discover results. The default has no movie limit. Use `seed` to copy only the Azure records. Rerun `collect` after an interruption to resume. An optional `--target` stops early for a smaller sample when building a new database.
 
-## Movie import
+## Selection and provenance
 
-Import one popular page and one page for every category.
+Both sources require a nonblank title, at least one genre, a vote average between 0 and 10 inclusive, and at least five audience votes. Distinct films with identical titles keep their own TMDB IDs. The Azure rows retain their stored vote averages, vote counts, and genre memberships.
 
-```powershell
-python manage.py sync_movies --pages 1 --category-pages 1
-```
+The initial additions came from TMDB movie details using candidates from the November 26, 2026 daily movie ID export. The full collection then used Discover with at least five votes, adult and video flags excluded, English display titles, and all original languages. The importer splits large searches into disjoint vote-count ranges. When a single vote count exceeds the 500-page limit, it visits each movie genre and deduplicates by TMDB ID. A movie that appears on multiple pages or under multiple genres is inserted once. Discover is a live index, so the result describes the records returned during this collection. [TMDB Discover](https://developer.themoviedb.org/reference/discover-movie) · [TMDB daily ID exports](https://developer.themoviedb.org/docs/daily-id-exports)
 
-Each TMDB page contains up to twenty movie summaries. Full details are requested before each movie is saved. Existing records are updated by TMDB identifier.
-
-Continue an import at a later page and stop after a fixed number of new records.
-
-```powershell
-python manage.py sync_movies --start-page 51 --pages 60 --new-movies 1000
-```
-
-## Server
-
-```powershell
-python manage.py runserver
-```
-
-Django runs at `http://127.0.0.1:8000`.
-
-The admin page is `http://127.0.0.1:8000/admin/`.
-
-The health endpoint is `http://127.0.0.1:8000/api/health/`.
-
-The movie picker endpoint is `http://127.0.0.1:8000/api/movies/pick/`.
-
-## Client
-
-Run from `templates`.
-
-```powershell
-npm install
-npm run dev
-```
-
-Vite runs at `http://localhost:5173` and forwards `/api` requests to Django.
-
-## Movie request
-
-The picker accepts a JSON object through `POST`.
-
-```json
-{
-  "genres": ["Action", "Comedy"],
-  "categories": ["Blockbuster Greats"]
-}
-```
-
-Every selected genre and category must match. A successful response contains one movie and the total match count.
-
-## Movie discovery map
-
-The discovery map appears below the movie picker. Choose **Explore a surprise pick**
-to start independently, or **Explore similar** on a picker result. Select a poster
-or one of the movie buttons to read its synopsis and connection reasons. Choose
-**Explore from this movie** to make it the center; the exploration trail lets you
-return to an earlier movie.
-
-The read-only endpoint `GET /api/movies/discover/` returns a seed movie and up to
-six recommendations. Pass `?tmdb_id=123` to explore a specific stored TMDB movie;
-without an identifier it chooses among the fifty movies with the most votes that
-have genres. Adult titles are excluded.
-
-Every recommendation shares a genre with the seed. Ranking happens in the database
-before applying the six-result limit. The score awards up to 70 points for genre
-intersection divided by genre union, 15 points for runtimes within 20 minutes,
-and 15 points for release years within five years. Missing metadata earns no
-bonus. Ties use vote count, then TMDB identifier, for stable ordering.
-
-The feature uses the existing stored catalogue and needs no schema migration,
-new credentials, or live TMDB requests. The graph library loads only when a map
-is opened. Keyboard users can select all movies through the buttons beneath it;
-mobile layouts stack the graph and detail panel.
-
-## Checks
-
-```powershell
-python manage.py check
-python manage.py test api
-cd templates
-npm run lint
-npm run build
-```
-
-## TMDB attribution
+The `movies.source` field distinguishes the Azure baseline from the additions. For Azure rows, `source_timestamp` holds the original sync time when available. For additions, it records when the importer retrieved the movie. The `collection` table records the Azure import time, the earlier export position, Discover checkpoints, and the sweep's start and completion times. Keep a copy of the finished SQLite file for the paper since live TMDB ratings can change.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## Full-catalog course project
+
+To redraw only the figures from the saved movie assignments, run `.\.venv\Scripts\python.exe final_figures.py` from the project folder.
+
+The [editable paper](final/research-paper.docx), [print PDF](final/research-paper.pdf) and [presentation](final/presentation.pptx) cover all 170,800 movies and all 19 TMDB genres. The [genre overview](final/genre-table.png) gives movie counts, ratings and typical vote counts. The [Leiden table](final/genre-table-leiden.png) adds community assignments for each genre. [Movie assignments](final/movies.csv.gz) and the [NetworkX movie–genre graph](final/movie-genres.graphml.gz) preserve every movie ID.
+
+To reproduce the final project offline, extract [replication.zip](final/replication.zip) or use the project folder with the SQLite snapshot. From PowerShell in that folder run:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe final_analysis.py
+```
+
+The course analysis was run with Python 3.15.2. The full movie-to-movie graph is defined by Jaccard projection of the lossless incidence GraphML. The illustrated movie GraphML stores the explicit projection of the displayed films. The strongest estimated bridges use 192 sampled sources and all movie destinations. All other reported full-catalog counts, degree and strength use every movie.
