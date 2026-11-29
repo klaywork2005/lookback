@@ -1,49 +1,79 @@
 {
-  "n": 170800,
-  "profiles": 3014,
-  "edges": 5175783446,
+  "movies": 170800,
+  "sources": {
+    "tmdb": 162188,
+    "azure": 8612
+  },
+  "genres": [
+    "Action",
+    "Adventure",
+    "Animation",
+    "Comedy",
+    "Crime",
+    "Documentary",
+    "Drama",
+    "Family",
+    "Fantasy",
+    "History",
+    "Horror",
+    "Music",
+    "Mystery",
+    "Romance",
+    "Science Fiction",
+    "TV Movie",
+    "Thriller",
+    "War",
+    "Western"
+  ],
+  "multi_genre_movies": 105971,
+  "genre_profiles": 3014,
+  "membership_edges": 338883,
+  "movie_edges": 5175783446,
+  "possible_pairs": 14586234600,
   "density": 0.35484027152559305,
+  "mean_degree": 60606.36353629977,
   "components": [
     170800
   ],
-  "cut_movies": [],
-  "all_communities_connected": true,
-  "runs": [
+  "cut_vertices": [],
+  "communities_connected": true,
+  "community_checks": [
     {
       "method": "Leiden",
       "seed": 42,
-      "groups": 4,
-      "q": 0.39627390998358875,
-      "ari": 1.0
+      "communities": 4,
+      "modularity": 0.39627390998358875,
+      "same_community": 1.0
     },
     {
       "method": "Leiden",
       "seed": 7,
-      "groups": 4,
-      "q": 0.39627390998358875,
-      "ari": 1.0
+      "communities": 4,
+      "modularity": 0.39627390998358875,
+      "same_community": 1.0
     },
     {
       "method": "Leiden",
       "seed": 2026,
-      "groups": 4,
-      "q": 0.39627390998358875,
-      "ari": 1.0
+      "communities": 4,
+      "modularity": 0.39627390998358875,
+      "same_community": 1.0
     },
     {
       "method": "Louvain",
       "seed": 42,
-      "groups": 4,
-      "q": 0.3964871344427089,
-      "ari": 0.9795468754335775
+      "communities": 4,
+      "modularity": 0.3964871344427089,
+      "same_community": 0.9922599531615925
     }
   ],
-  "groups": [
+  "communities": [
     {
       "id": 1,
       "n": 58248,
       "mean": 5.98428188092295,
       "median": 6.1,
+      "sd": 1.0790407538210793,
       "median_votes": 13.0,
       "genres": {
         "Drama": 57907,
@@ -64,7 +94,7 @@
         "Animation": 897,
         "Western": 746
       },
-      "sensitivity": [
+      "vote_cutoffs": [
         {
           "cutoff": 5,
           "n": 58248,
@@ -92,6 +122,7 @@
       "n": 52623,
       "mean": 5.877586321570416,
       "median": 6.0,
+      "sd": 1.1033153677473937,
       "median_votes": 16,
       "genres": {
         "Comedy": 51347,
@@ -114,7 +145,7 @@
         "War": 396,
         "History": 357
       },
-      "sensitivity": [
+      "vote_cutoffs": [
         {
           "cutoff": 5,
           "n": 52623,
@@ -142,6 +173,7 @@
       "n": 40614,
       "mean": 5.54321728960457,
       "median": 5.667,
+      "sd": 1.2225818112533595,
       "median_votes": 16.0,
       "genres": {
         "Thriller": 15246,
@@ -164,7 +196,7 @@
         "Music": 470,
         "Documentary": 18
       },
-      "sensitivity": [
+      "vote_cutoffs": [
         {
           "cutoff": 5,
           "n": 40614,
@@ -192,6 +224,7 @@
       "n": 19315,
       "mean": 6.554063888169816,
       "median": 6.7,
+      "sd": 1.1059270922984852,
       "median_votes": 9,
       "genres": {
         "Documentary": 18275,
@@ -214,7 +247,7 @@
         "Thriller": 32,
         "Western": 24
       },
-      "sensitivity": [
+      "vote_cutoffs": [
         {
           "cutoff": 5,
           "n": 19315,
@@ -238,48 +271,31 @@
       ]
     }
   ],
-  "genres": [
-    "Action",
-    "Adventure",
-    "Animation",
-    "Comedy",
-    "Crime",
-    "Documentary",
-    "Drama",
-    "Family",
-    "Fantasy",
-    "History",
-    "Horror",
-    "Music",
-    "Mystery",
-    "Romance",
-    "Science Fiction",
-    "TV Movie",
-    "Thriller",
-    "War",
-    "Western"
-  ],
-  "sources": {
-    "tmdb": 162188,
-    "azure": 8612
-  },
+  "overall_mean_rating": 5.910963975409836,
+  "eta_squared": 0.060212605053955745,
   "median_votes": 14.0,
-  "low_votes": 103132,
-  "sample_sources": 192,
-  "incidences": 338883,
-  "profile_edges": 3055471,
-  "degree": {
+  "betweenness_sources": 192,
+  "top_degree": {
     "movie": "60 Seconds of Solitude in Year Zero",
+    "genres": "Animation | Comedy | Documentary | Drama | Horror | Mystery | Thriller",
+    "rating": 4.3,
+    "votes": 8,
     "value": 157776,
     "ties": 1
   },
-  "strength": {
+  "top_strength": {
     "movie": "The Truman Show",
+    "genres": "Comedy | Drama",
+    "rating": 8.16,
+    "votes": 20759,
     "value": 47220.68809523819,
     "ties": 6582
   },
-  "estimated_betweenness": {
+  "top_betweenness": {
     "movie": "Hackers Wanted",
+    "genres": "Action | Documentary | Thriller",
+    "rating": 6.0,
+    "votes": 14,
     "value": 0.001495218831022397,
     "ties": 1
   }

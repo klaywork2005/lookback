@@ -1,4 +1,20 @@
-﻿"""Analyze the local SQLite snapshot and refresh its figures. No network calls are needed."""
+"""Build the shared-genre movie network and answer the research question.
+
+Run from the project folder:
+
+    python final_analysis.py
+
+The script reads data/movies.sqlite3 (made by import_movies.py), so no network
+access is needed. It writes everything the paper reports into final/:
+
+    results.json            every number quoted in the paper
+    movies.csv.gz           one row per movie: genres, community, rating, centrality
+    genres.csv              the genre-by-community table in Appendix A
+    movie-genres.graphml.gz the movie-genre bipartite graph, for Gephi or NetworkX
+    *.png                   the paper's figures (drawn by figures.py)
+
+The paper sections that each step supports are noted in the comments.
+"""
 
 import csv
 import gzip
@@ -16,344 +32,452 @@ import networkx as nx
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-DATABASE = ROOT / "data/movies.sqlite3"
+DATABASE = ROOT / "data" / "movies.sqlite3"
 OUT = ROOT / "final"
-SEED = 42
-SOURCES = 192
-CUTOFFS = [5, 20, 100, 1000]
-NO_PATH = 1_000_000_000
 
+SEED = 42                    # main random seed for Leiden and the betweenness sample
+CHECK_SEEDS = [7, 2026]      # extra Leiden seeds for the robustness check
+SAMPLED_SOURCES = 192        # starting movies used to estimate betweenness
+VOTE_CUTOFFS = [5, 20, 100, 1000]
+NO_PATH = 1_000_000_000      # stands in for "infinite distance"
+
+
+# ---------------------------------------------------------------------------
+# 1. Load the catalog (paper Section 3: Dataset)
+# ---------------------------------------------------------------------------
 
 def load_catalog():
-    """Read all films and group identical sets of genre labels into profiles."""
-    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)) as database:
+    """Read every movie and group movies that carry exactly the same genres.
+
+    Each genre gets one bit, so a movie's genre list becomes one integer
+    ("mask"). For example, if Comedy is bit 3 and Drama is bit 6, a
+    Comedy-Drama movie has mask 0b1001000. Movies with the same mask form one
+    genre profile. The catalog has 170,800 movies but only 3,014 profiles.
+    """
+    uri = DATABASE.as_uri() + "?mode=ro"  # open read-only so the snapshot never changes
+    with closing(sqlite3.connect(uri, uri=True)) as db:
         movies = {}
-        for movie_id, title, rating, votes, source in database.execute(
+        for movie_id, title, rating, votes, source in db.execute(
             "SELECT tmdb_id, title, vote_average, vote_count, source FROM movies ORDER BY tmdb_id"
         ):
             movies[movie_id] = dict(
                 tmdb_id=movie_id, title=title, rating=rating, votes=votes, source=source
             )
 
-        names = [name for (name,) in database.execute("SELECT name FROM genres ORDER BY name")]
-        # Give each genre one binary digit. A film's integer mask records all its labels.
-        genre_bits = {name: 1 << index for index, name in enumerate(names)}
-        movie_masks = defaultdict(int)
-        for movie_id, name in database.execute(
+        genre_names = [name for (name,) in db.execute("SELECT name FROM genres ORDER BY name")]
+        genre_bit = {name: 1 << i for i, name in enumerate(genre_names)}
+        movie_mask = defaultdict(int)
+        for movie_id, name in db.execute(
             "SELECT movie_id, name FROM movie_genres JOIN genres ON genre_id = tmdb_id"
         ):
-            movie_masks[movie_id] |= genre_bits[name]
+            movie_mask[movie_id] |= genre_bit[name]
 
-    if movies.keys() != movie_masks.keys():
-        raise ValueError("Each movie in the analysis needs at least one genre.")
-    masks = sorted(set(movie_masks.values()))
-    profile_numbers = {mask: index for index, mask in enumerate(masks)}
+    if movies.keys() != movie_mask.keys():
+        raise ValueError("Every movie in the analysis needs at least one genre.")
+
+    # Number the distinct masks 0, 1, 2, ... and count the movies in each.
+    masks = sorted(set(movie_mask.values()))
+    profile_of_mask = {mask: i for i, mask in enumerate(masks)}
     counts = np.zeros(len(masks), dtype=int)
     for movie_id, movie in movies.items():
-        profile = profile_numbers[movie_masks[movie_id]]
+        profile = profile_of_mask[movie_mask[movie_id]]
         movie["profile"] = profile
         counts[profile] += 1
 
-    labels = [[name for name in names if mask & genre_bits[name]] for mask in masks]
-    return movies, names, np.array(masks, dtype=np.uint32), labels, counts
+    profile_genres = [[name for name in genre_names if mask & genre_bit[name]] for mask in masks]
+    return movies, genre_names, np.array(masks, dtype=np.uint32), profile_genres, counts
 
 
-def similarities(masks):
-    """Calculate Jaccard weights and exact integer costs for shortest paths."""
+# ---------------------------------------------------------------------------
+# 2. Edge weights (paper Sections 4 and 6: Graph Model, Implementation)
+# ---------------------------------------------------------------------------
+
+def jaccard_weights(masks):
+    """Jaccard similarity between every pair of genre profiles.
+
+    weight = shared genres / distinct genres across both profiles.
+    bitwise_count counts the 1-bits, so AND gives the shared genres and OR gives
+    the union. The result is a 3,014 x 3,014 matrix.
+    """
     shared = np.bitwise_count(masks[:, None] & masks)
-    distinct = np.bitwise_count(masks[:, None] | masks)
-    weights = shared / distinct
-    # Reciprocal weights can be fractions. Multiplying by their common denominator
-    # lets us recognize equally short paths without a floating-point comparison.
-    max_genres = int(np.bitwise_count(masks).max())
-    scale = math.lcm(*range(1, max_genres + 1))
+    union = np.bitwise_count(masks[:, None] | masks)
+    return shared / union
+
+
+def path_costs(masks):
+    """Edge lengths for shortest paths: 1 / weight, so similar movies are close.
+
+    A weight of 1 gives length 1; a weight of 1/2 gives length 2. These lengths
+    are fractions such as 7/3, and adding fractions in floating point can make
+    two equally short paths look slightly different. Multiplying every length
+    by one common denominator turns them into exact integers.
+    """
+    shared = np.bitwise_count(masks[:, None] & masks).astype(np.int64)
+    union = np.bitwise_count(masks[:, None] | masks).astype(np.int64)
+    most_genres = int(np.bitwise_count(masks).max())
+    scale = math.lcm(*range(1, most_genres + 1))
     costs = np.full(shared.shape, NO_PATH, dtype=np.int64)
-    np.floor_divide(distinct.astype(np.int64) * scale, shared, out=costs, where=shared > 0)
+    np.floor_divide(union * scale, shared, out=costs, where=shared > 0)
     np.fill_diagonal(costs, NO_PATH)
-    return weights, costs
+    return costs, scale
 
 
-def shortest_distances(costs, source):
-    """Dijkstra's algorithm on genre profiles. Return distances and visiting order."""
-    distances = np.full(len(costs), NO_PATH, dtype=np.int64)
-    distances[source] = 0
-    pending = distances.copy()
+def merged_weights(weights, counts):
+    """Edge weights of the compressed graph with one node per genre profile.
+
+    Between two profiles with m and n movies, all m * n movie pairs have the same
+    Jaccard weight w, so one edge of weight m * n * w carries them all. Inside one
+    profile, the m(m - 1) / 2 movie pairs each have weight 1, which becomes a
+    self-loop. No movie pair is lost, so modularity is unchanged (paper Section 6).
+    """
+    merged = weights * counts[:, None] * counts
+    np.fill_diagonal(merged, counts * (counts - 1) / 2)
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# 3. Betweenness (paper Section 5: Graph Problems and Methods)
+# ---------------------------------------------------------------------------
+
+def dijkstra(costs, source):
+    """Shortest distances from one profile to all others.
+
+    Returns the distances and the order in which profiles were settled.
+    Profiles at the same distance are settled together.
+    """
+    distance = np.full(len(costs), NO_PATH, dtype=np.int64)
+    distance[source] = 0
+    frontier = distance.copy()  # tentative distances of unsettled profiles
     order = []
-    while pending.min() < NO_PATH:
-        nearest = pending.min()
-        tied = np.flatnonzero(pending == nearest)
-        order.extend(tied)
-        for profile in tied:
-            # Each row contains the cost of moving to every other profile.
-            proposed = nearest + costs[profile]
-            shorter = proposed < distances
-            distances[shorter] = proposed[shorter]
-            pending[shorter] = proposed[shorter]
-        pending[tied] = NO_PATH
-    return distances, order
+    while frontier.min() < NO_PATH:
+        nearest = frontier.min()
+        settled = np.flatnonzero(frontier == nearest)
+        order.extend(settled)
+        for profile in settled:
+            through_here = nearest + costs[profile]
+            better = through_here < distance
+            distance[better] = through_here[better]
+            frontier[better] = through_here[better]
+        frontier[settled] = NO_PATH
+    return distance, order
 
 
-def bridge_scores(costs, counts, source_counts):
-    """Estimate movie betweenness from sampled sources and all reachable destinations."""
+def estimate_betweenness(costs, counts, source_profiles):
+    """Brandes' betweenness algorithm, run on profiles instead of single movies.
+
+    For each sampled starting movie we (1) count shortest paths to every other
+    movie and (2) walk back from the farthest movies, crediting each movie in the
+    middle with its share of those paths. Every movie in a profile has the same
+    paths, so one profile stands in for `counts[profile]` movies. The result is
+    normalized and scaled up from the sample, as NetworkX does when k sources
+    are sampled.
+    """
     scores = np.zeros(len(counts))
-    for source, frequency in source_counts.items():
-        distances, order = shortest_distances(costs, source)
+    for source, times_sampled in source_profiles.items():
+        distance, order = dijkstra(costs, source)
+        movies_here = counts.copy()
+        movies_here[source] = 1  # the starting point is one movie, not its whole profile
+
+        # Forward pass: number of shortest paths reaching one movie of each profile.
         paths = np.zeros(len(counts))
         paths[source] = 1
-        copies = counts.copy()
-        copies[source] = 1  # A sampled source is one movie in this profile.
-        predecessors = {}
+        parents = {}
+        for profile in order[1:]:
+            on_a_shortest_path = distance + costs[profile] == distance[profile]
+            parents[profile] = np.flatnonzero(on_a_shortest_path)
+            paths[profile] = paths[parents[profile]] @ movies_here[parents[profile]]
 
-        # Count shortest paths to a representative movie in each profile.
-        for destination in order[1:]:
-            previous = np.flatnonzero(distances + costs[destination] == distances[destination])
-            predecessors[destination] = previous
-            paths[destination] = np.dot(paths[previous], copies[previous])
+        # Backward pass: each movie passes credit to the movies just before it.
+        credit = np.zeros(len(counts))
+        for profile in reversed(order[1:]):
+            before = parents[profile]
+            share = paths[before] / paths[profile]
+            credit[before] += share * (1 + credit[profile]) * counts[profile]
+        credit[source] = 0
+        scores += times_sampled * credit
 
-        # Walk back along the shortest paths. Each destination represents several films.
-        dependency = np.zeros(len(counts))
-        for destination in reversed(order[1:]):
-            previous = predecessors[destination]
-            share = paths[previous] / paths[destination]
-            dependency[previous] += share * (1 + dependency[destination]) * counts[destination]
-        dependency[source] = 0
-        scores += frequency * dependency
-
-    total = int(counts.sum())
-    samples = sum(source_counts.values())
-    return scores * total / (samples * (total - 1) * (total - 2))
+    n = int(counts.sum())
+    samples = sum(source_profiles.values())
+    return scores * n / (samples * (n - 1) * (n - 2))
 
 
-def aggregate_weights(weights, counts):
-    # Different profiles form a complete bipartite graph when they share a genre.
-    # Within a profile, each unordered pair of movies contributes one edge of weight 1.
-    combined = weights * counts[:, None] * counts
-    np.fill_diagonal(combined, counts * (counts - 1) / 2)
-    return combined
+# ---------------------------------------------------------------------------
+# 4. Check the compression against an ordinary NetworkX graph (paper Section 6: Testing)
+# ---------------------------------------------------------------------------
 
+def check_compression(masks, weights, costs, scale, counts):
+    """Build a small movie-level graph explicitly and compare it with the shortcuts.
 
-def check_compression(masks, weights, costs, counts):
-    """Compare a small, explicitly expanded network with the compressed calculations."""
+    32 random profiles, each with 1-4 copies, are expanded into a normal
+    NetworkX graph. Degree, betweenness and modularity from NetworkX must match
+    the compressed versions used for the full catalog.
+    """
     rng = np.random.default_rng(SEED)
     chosen = rng.choice(len(masks), 32, replace=False)
-    sizes = np.minimum(counts[chosen], rng.integers(1, 5, size=len(chosen)))
-    profiles = np.repeat(np.arange(len(chosen)), sizes)
-    scale = math.lcm(*range(1, int(np.bitwise_count(masks).max()) + 1))
+    copies = np.minimum(counts[chosen], rng.integers(1, 5, size=len(chosen)))
+    profile_of = np.repeat(np.arange(len(chosen)), copies)  # profile of each test movie
+
     graph = nx.Graph()
-    graph.add_nodes_from(range(len(profiles)))
-    for first, profile in enumerate(profiles):
-        for second in range(first):
-            other = profiles[second]
-            weight = weights[chosen[profile], chosen[other]]
+    graph.add_nodes_from(range(len(profile_of)))
+    for a, pa in enumerate(profile_of):
+        for b in range(a):
+            pb = profile_of[b]
+            weight = weights[chosen[pa], chosen[pb]]
             if weight > 0:
-                cost = scale if profile == other else int(costs[chosen[profile], chosen[other]])
-                graph.add_edge(first, second, weight=weight, dist=cost)
+                length = scale if pa == pb else int(costs[chosen[pa], chosen[pb]])
+                graph.add_edge(a, b, weight=weight, length=length)
 
-    subset = np.ix_(chosen, chosen)
-    degree = (weights[subset] > 0) @ sizes - 1
-    assert np.array_equal(degree[profiles], [graph.degree(node) for node in graph])
+    small = np.ix_(chosen, chosen)
+    degree = (weights[small] > 0) @ copies - 1
+    assert np.array_equal(degree[profile_of], [graph.degree(v) for v in graph])
 
-    expected = nx.betweenness_centrality(graph, weight="dist")
-    actual = bridge_scores(costs[subset], sizes, dict(enumerate(sizes)))
-    assert np.allclose(actual[profiles], [expected[node] for node in graph], atol=1e-12)
+    expected = nx.betweenness_centrality(graph, weight="length")
+    actual = estimate_betweenness(costs[small], copies, dict(enumerate(copies)))
+    assert np.allclose(actual[profile_of], [expected[v] for v in graph], atol=1e-12)
 
-    # Use the same partition in both graphs. This tests the weights, independently of Leiden.
-    movie_groups = [set(np.flatnonzero(profiles % 3 == group)) for group in range(3)]
-    profile_groups = [set(range(group, len(chosen), 3)) for group in range(3)]
-    reduced = nx.from_numpy_array(aggregate_weights(weights[subset], sizes))
+    # Any grouping that keeps each profile together must score the same modularity.
+    movie_groups = [set(np.flatnonzero(profile_of % 3 == g)) for g in range(3)]
+    profile_groups = [set(range(g, len(chosen), 3)) for g in range(3)]
+    compressed = nx.from_numpy_array(merged_weights(weights[small], copies))
     assert math.isclose(
-        nx.community.modularity(reduced, profile_groups),
+        nx.community.modularity(compressed, profile_groups),
         nx.community.modularity(graph, movie_groups),
         abs_tol=1e-12,
     )
 
 
-def communities(weights, counts, movie_profiles):
+# ---------------------------------------------------------------------------
+# 5. Communities (paper Sections 5 and 7)
+# ---------------------------------------------------------------------------
+
+def same_community_share(baseline, other, movie_profiles):
+    """Share of movies that land in the matching community in two runs.
+
+    Each community in `other` is matched to the baseline community it overlaps
+    most, then we count the movies whose labels agree.
+    """
+    a, b = baseline[movie_profiles], other[movie_profiles]
+    agree = 0
+    for group in set(b):
+        agree += Counter(a[b == group]).most_common(1)[0][1]
+    return agree / len(a)
+
+
+def find_communities(weights, counts, movie_profiles):
+    """Leiden (main result) plus two more seeds and Louvain as checks."""
     graph = ig.Graph.Weighted_Adjacency(
-        aggregate_weights(weights, counts), mode="upper", loops="once"
+        merged_weights(weights, counts), mode="upper", loops="once"
     )
-    runs = []
-    for method, seed in [("Leiden", SEED), ("Leiden", 7), ("Leiden", 2026), ("Louvain", SEED)]:
+
+    def leiden(seed):
         ig.set_random_number_generator(random.Random(seed))
-        if method == "Leiden":
-            partition = graph.community_leiden(
-                weights="weight", objective_function="modularity", resolution=1, n_iterations=-1
-            )
-        else:
-            partition = graph.community_multilevel(weights="weight", resolution=1)
-        assignment = np.array(partition.membership)
-        if not runs:
-            # C1 always names the largest community in the baseline run.
-            group_sizes = np.bincount(assignment, weights=counts)
-            ordered = sorted(set(assignment), key=lambda group: -group_sizes[group])
-            numbers = {group: rank for rank, group in enumerate(ordered, 1)}
-            baseline = np.array([numbers[group] for group in assignment])
-        # Expand labels back to movies so common profiles carry their proper weight.
-        agreement = ig.compare_communities(
-            baseline[movie_profiles], assignment[movie_profiles], method="adjusted_rand"
+        return graph.community_leiden(
+            weights="weight", objective_function="modularity", resolution=1, n_iterations=-1
         )
-        runs.append(
-            dict(
-                method=method,
-                seed=seed,
-                groups=len(partition),
-                q=partition.modularity,
-                ari=agreement,
-            )
-        )
-    return baseline, runs, graph
+
+    main = leiden(SEED)
+    # Number communities C1, C2, ... from largest to smallest by movie count.
+    sizes = np.bincount(main.membership, weights=counts)
+    rank = {g: i for i, g in enumerate(sorted(range(len(main)), key=lambda g: -sizes[g]), 1)}
+    assignment = np.array([rank[g] for g in main.membership])
+
+    checks = [dict(method="Leiden", seed=SEED, communities=len(main), modularity=main.modularity,
+                   same_community=1.0)]
+    for seed in CHECK_SEEDS:
+        run = leiden(seed)
+        checks.append(dict(method="Leiden", seed=seed, communities=len(run),
+                           modularity=run.modularity,
+                           same_community=same_community_share(
+                               assignment, np.array(run.membership), movie_profiles)))
+    ig.set_random_number_generator(random.Random(SEED))
+    louvain = graph.community_multilevel(weights="weight", resolution=1)
+    checks.append(dict(method="Louvain", seed=SEED, communities=len(louvain),
+                       modularity=louvain.modularity,
+                       same_community=same_community_share(
+                           assignment, np.array(louvain.membership), movie_profiles)))
+
+    # Leiden promises connected communities; confirm it for the main run.
+    connected = all(
+        graph.induced_subgraph(np.flatnonzero(assignment == g).tolist()).is_connected()
+        for g in set(assignment)
+    )
+    return assignment, checks, connected, graph
 
 
-def save_assignments(movies, labels, assignment, degree, strength, betweenness):
-    grouped = defaultdict(list)
-    genre_names = [" | ".join(tags) for tags in labels]
-    fields = [
-        "tmdb_id",
-        "title",
-        "genres",
-        "rating",
-        "votes",
-        "source",
-        "profile",
-        "community",
-        "degree",
-        "strength",
-        "estimated_betweenness",
-    ]
-    with gzip.open(OUT / "movies.csv.gz", "wt", encoding="utf-8", newline="") as target:
-        writer = csv.DictWriter(target, fieldnames=fields)
-        writer.writeheader()
-        for movie in movies.values():
-            profile = movie["profile"]
-            movie.update(
-                community=int(assignment[profile]),
-                degree=int(degree[profile]),
-                strength=float(strength[profile]),
-                estimated_betweenness=float(betweenness[profile]),
-                genres=genre_names[profile],
-            )
-            grouped[movie["community"]].append(movie)
-            writer.writerow(movie)
-    return grouped
+# ---------------------------------------------------------------------------
+# 6. Ratings by community (paper Sections 7 and 8)
+# ---------------------------------------------------------------------------
 
+def rating_summary(movies, profile_genres, counts, assignment):
+    """Mean, median and spread of ratings in each community, plus eta squared."""
+    by_community = defaultdict(list)
+    for movie in movies.values():
+        by_community[movie["community"]].append(movie)
 
-def summarize_communities(grouped, labels, counts, assignment):
+    all_ratings = np.array([m["rating"] for m in movies.values()])
+    overall = all_ratings.mean()
+    between = 0.0
     summaries = []
-    for group, members in sorted(grouped.items()):
-        ratings = [movie["rating"] for movie in members]
-        votes = [movie["votes"] for movie in members]
+    for group, members in sorted(by_community.items()):
+        ratings = np.array([m["rating"] for m in members])
+        between += len(ratings) * (ratings.mean() - overall) ** 2
+
         genre_counts = Counter()
         for profile in np.flatnonzero(assignment == group):
-            for genre in labels[profile]:
+            for genre in profile_genres[profile]:
                 genre_counts[genre] += int(counts[profile])
-        # Keep the genre partition fixed when comparing different minimum vote counts.
-        sensitivity = []
-        for cutoff in CUTOFFS:
-            selected = [movie["rating"] for movie in members if movie["votes"] >= cutoff]
-            sensitivity.append(
-                dict(cutoff=cutoff, n=len(selected), mean=mean(selected) if selected else None)
-            )
-        summaries.append(
-            dict(
-                id=group,
-                n=len(members),
-                mean=mean(ratings),
-                median=median(ratings),
-                median_votes=median(votes),
-                genres=dict(genre_counts.most_common()),
-                sensitivity=sensitivity,
-            )
-        )
-    return summaries
+
+        # Keep communities fixed and only raise the vote requirement (paper Figure 4).
+        by_cutoff = []
+        for cutoff in VOTE_CUTOFFS:
+            kept = [m["rating"] for m in members if m["votes"] >= cutoff]
+            by_cutoff.append(dict(cutoff=cutoff, n=len(kept), mean=mean(kept) if kept else None))
+
+        summaries.append(dict(
+            id=group,
+            n=len(members),
+            mean=float(ratings.mean()),
+            median=float(np.median(ratings)),
+            sd=float(ratings.std()),
+            median_votes=median(m["votes"] for m in members),
+            genres=dict(genre_counts.most_common()),
+            vote_cutoffs=by_cutoff,
+        ))
+
+    # Eta squared: the share of rating variation that lies between communities.
+    eta_squared = between / ((all_ratings - overall) ** 2).sum()
+    return summaries, float(overall), float(eta_squared)
 
 
-def save_incidence_graph(movies, names, labels):
-    # A movie-to-genre edge needs much less space than billions of movie-to-movie edges.
-    graph = nx.Graph(model="Movie-genre incidence; project movie nodes with Jaccard overlap.")
-    graph.add_nodes_from((genre, {"kind": "genre"}) for genre in names)
+# ---------------------------------------------------------------------------
+# 7. Output files
+# ---------------------------------------------------------------------------
+
+def save_movies(movies, profile_genres, degree, strength, betweenness):
+    columns = ["tmdb_id", "title", "genres", "rating", "votes", "source", "profile",
+               "community", "degree", "strength", "estimated_betweenness"]
+    with gzip.open(OUT / "movies.csv.gz", "wt", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        for movie in movies.values():
+            p = movie["profile"]
+            writer.writerow(dict(movie, genres=" | ".join(profile_genres[p]),
+                                 degree=int(degree[p]), strength=float(strength[p]),
+                                 estimated_betweenness=float(betweenness[p])))
+
+
+def save_genre_table(movies, profile_genres, genre_names, communities):
+    """One row per genre: size, ratings, and how its movies split across communities."""
+    ratings, votes, split = defaultdict(list), defaultdict(list), defaultdict(Counter)
+    for movie in movies.values():
+        for genre in profile_genres[movie["profile"]]:
+            ratings[genre].append(movie["rating"])
+            votes[genre].append(movie["votes"])
+            split[genre][movie["community"]] += 1
+    rows = []
+    for genre in genre_names:
+        row = dict(genre=genre, movies=len(ratings[genre]), mean_rating=mean(ratings[genre]),
+                   median_rating=median(ratings[genre]), median_votes=median(votes[genre]))
+        for c in communities:
+            row[f"C{c['id']}"] = split[genre][c["id"]]
+        rows.append(row)
+    with (OUT / "genres.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def save_bipartite_graph(movies, genre_names, profile_genres):
+    """Save the movie-genre graph. Its 338,883 edges rebuild any movie-movie edge."""
+    graph = nx.Graph(model="Movie-genre bipartite graph; project onto movies with Jaccard weights.")
+    graph.add_nodes_from((genre, {"kind": "genre"}) for genre in genre_names)
     for movie_id, movie in movies.items():
-        graph.add_node(
-            movie_id,
-            kind="movie",
-            title=movie["title"],
-            rating=movie["rating"],
-            votes=movie["votes"],
-            community=movie["community"],
-        )
-        graph.add_edges_from((movie_id, genre) for genre in labels[movie["profile"]])
+        graph.add_node(movie_id, kind="movie", title=movie["title"], rating=movie["rating"],
+                       votes=movie["votes"], community=movie["community"])
+        graph.add_edges_from((movie_id, genre) for genre in profile_genres[movie["profile"]])
     nx.write_graphml(graph, OUT / "movie-genres.graphml.gz", infer_numeric_types=True)
     return graph.number_of_edges()
 
 
+def top_movie(movies, metric):
+    """Highest value of a metric; ties are broken by the most-voted movie."""
+    best = max(m[metric] for m in movies.values())
+    tied = [m for m in movies.values() if math.isclose(m[metric], best, rel_tol=1e-12)]
+    example = max(tied, key=lambda m: m["votes"])
+    return dict(movie=example["title"], genres=example["genres"], rating=example["rating"],
+                votes=example["votes"], value=best, ties=len(tied))
+
+
+# ---------------------------------------------------------------------------
+
 def main():
     OUT.mkdir(exist_ok=True)
-    movies, names, masks, labels, counts = load_catalog()
-    total = len(movies)
-    profiles = np.array([movie["profile"] for movie in movies.values()])
-    weights, costs = similarities(masks)
-    check_compression(masks, weights, costs, counts)
+    movies, genre_names, masks, profile_genres, counts = load_catalog()
+    movie_profiles = np.array([m["profile"] for m in movies.values()])
+    n = len(movies)
 
-    # Count neighbors across all profiles, then subtract the movie itself.
+    weights = jaccard_weights(masks)
+    costs, scale = path_costs(masks)
+    check_compression(masks, weights, costs, scale, counts)
+
+    # Degree and strength for one movie of each profile. "- 1" removes the movie itself.
     degree = (weights > 0) @ counts - 1
     strength = weights @ counts - 1
     edges = int(degree @ counts) // 2
-    print(f"{total:,} movies, {len(masks):,} profiles, {edges:,} movie edges.", flush=True)
+    print(f"{n:,} movies, {len(masks):,} genre profiles, {edges:,} movie edges.", flush=True)
 
-    assignment, runs, graph = communities(weights, counts, profiles)
-    components = [int(counts[component].sum()) for component in graph.connected_components()]
-    # Removing one film can only disconnect the network if its profile has no other films.
-    cut_profiles = {profile for profile in graph.articulation_points() if counts[profile] == 1}
-    connected = True
-    for group in set(assignment):
-        members = np.flatnonzero(assignment == group).tolist()
-        if not graph.induced_subgraph(members).is_connected():
-            connected = False
-    from study_checks import resolution_sweep, sample_bridges, finish_checks
-    sweep = resolution_sweep(graph, profiles, assignment)
-    del graph
+    assignment, checks, connected, graph = find_communities(weights, counts, movie_profiles)
+    components = [int(counts[c].sum()) for c in graph.connected_components()]
+    # A single movie can only disconnect the graph if its profile holds just that movie.
+    cut_profiles = {p for p in graph.articulation_points() if counts[p] == 1}
+    print("Communities:", checks[0]["communities"], "modularity", round(checks[0]["modularity"], 4))
 
-    source_ids = random.Random(SEED).sample(list(movies), min(total, SOURCES))
-    source_counts = Counter(movies[movie_id]["profile"] for movie_id in source_ids)
-    betweenness = bridge_scores(costs, counts, source_counts)
-    bridges = sample_bridges(movies, counts, costs, bridge_scores, betweenness)
-    finish_checks(OUT, sweep, bridges, movies, names, labels, assignment, counts)
-    grouped = save_assignments(movies, labels, assignment, degree, strength, betweenness)
-    summaries = summarize_communities(grouped, labels, counts, assignment)
-    incidences = save_incidence_graph(movies, names, labels)
-    assert incidences == sum(int(count) * len(tags) for count, tags in zip(counts, labels))
+    sample = random.Random(SEED).sample(list(movies), SAMPLED_SOURCES)
+    betweenness = estimate_betweenness(costs, counts, Counter(movies[i]["profile"] for i in sample))
+
+    for movie in movies.values():
+        p = movie["profile"]
+        movie.update(community=int(assignment[p]), degree=int(degree[p]),
+                     strength=float(strength[p]), estimated_betweenness=float(betweenness[p]),
+                     genres=" | ".join(profile_genres[p]))
+
+    communities, overall_mean, eta_squared = rating_summary(
+        movies, profile_genres, counts, assignment)
+    save_movies(movies, profile_genres, degree, strength, betweenness)
+    save_genre_table(movies, profile_genres, genre_names, communities)
+    membership_edges = save_bipartite_graph(movies, genre_names, profile_genres)
 
     results = {
-        "n": total,
-        "profiles": len(masks),
-        "edges": edges,
-        "density": edges / math.comb(total, 2),
-        "components": sorted(components, reverse=True),
-        "cut_movies": [m["title"] for m in movies.values() if m["profile"] in cut_profiles],
-        "all_communities_connected": connected,
-        "runs": runs,
-        "groups": summaries,
-        "genres": names,
+        "movies": n,
         "sources": dict(Counter(m["source"] for m in movies.values())),
+        "genres": genre_names,
+        "multi_genre_movies": sum(len(profile_genres[m["profile"]]) > 1 for m in movies.values()),
+        "genre_profiles": len(masks),
+        "membership_edges": membership_edges,
+        "movie_edges": edges,
+        "possible_pairs": math.comb(n, 2),
+        "density": edges / math.comb(n, 2),
+        "mean_degree": edges * 2 / n,
+        "components": sorted(components, reverse=True),
+        "cut_vertices": [m["title"] for m in movies.values() if m["profile"] in cut_profiles],
+        "communities_connected": connected,
+        "community_checks": checks,
+        "communities": communities,
+        "overall_mean_rating": overall_mean,
+        "eta_squared": eta_squared,
         "median_votes": median(m["votes"] for m in movies.values()),
-        "low_votes": sum(m["votes"] < 20 for m in movies.values()),
-        "sample_sources": len(source_ids),
-        "incidences": incidences,
-        "profile_edges": int(np.count_nonzero(np.triu(weights, 1))),
+        "betweenness_sources": SAMPLED_SOURCES,
+        "top_degree": top_movie(movies, "degree"),
+        "top_strength": top_movie(movies, "strength"),
+        "top_betweenness": top_movie(movies, "estimated_betweenness"),
     }
-    for metric in ("degree", "strength", "estimated_betweenness"):
-        highest = max(m[metric] for m in movies.values())
-        tied = [m for m in movies.values() if math.isclose(m[metric], highest, rel_tol=1e-12)]
-        example = max(tied, key=lambda movie: movie["votes"])
-        results[metric] = dict(movie=example["title"], value=highest, ties=len(tied))
-    (OUT / "results.json").write_text(
-        json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    (OUT / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False),
+                                      encoding="utf-8")
 
-    from final_figures import make_figures
-
-    make_figures(OUT, refresh_data_files=True)
+    from figures import make_figures
+    make_figures()
+    print("Wrote results and figures to", OUT)
 
 
 if __name__ == "__main__":
     main()
-

@@ -7,5 +7,3 @@ tzdata==2026.6
 igraph==1.0.0
 matplotlib==3.11.2
 numpy==2.5.5
-reportlab==5.1.2
-python-pptx==1.0.2

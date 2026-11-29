@@ -1,4 +1,13 @@
-"""Build a local SQLite collection from the original Azure seed and TMDB."""
+"""Collect the movie catalog into data/movies.sqlite3 (paper Section 3: Dataset).
+
+    python import_movies.py collect   # copy LookBack's movies, then add every eligible TMDB movie
+    python import_movies.py seed      # copy only the LookBack (Azure PostgreSQL) movies
+    python import_movies.py status    # print counts and check the database
+
+Every stored movie has a title, at least one genre, a rating from 0 to 10 and at
+least five votes. Credentials come from a .env file (see .env.example). The
+analysis itself never needs the network; it only reads the SQLite file.
+"""
 
 import argparse
 import json
@@ -20,6 +29,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 DB = DATA / "movies.sqlite3"
+# LookBack's movies that already meet the project's rules, one row per movie with its genres.
 SEED_SQL = """
     SELECT m.tmdb_id, m.title, m.vote_average, m.vote_count, m.last_synced_at,
            json_agg(json_build_object('id', g.tmdb_id, 'name', g.name)
@@ -34,6 +44,7 @@ SEED_SQL = """
 
 
 def settings():
+    """Read KEY=value lines from .env; real environment variables take priority."""
     values = {}
     path = ROOT / ".env"
     if path.is_file():
@@ -60,6 +71,7 @@ def record(db, key, value):
 
 
 def save_movie(db, movie_id, title, rating, votes, genres, source, timestamp):
+    """Insert one movie and its genres. Returns False if it is ineligible or already stored."""
     if not (title and title.strip() and genres and rating is not None
             and 0 <= rating <= 10 and votes is not None and votes >= 5):
         return False
@@ -77,6 +89,7 @@ def save_movie(db, movie_id, title, rating, votes, genres, source, timestamp):
 
 
 def seed(db, config):
+    """Copy the eligible LookBack movies once, using a read-only query over TLS."""
     if "azure_imported_at" in metadata(db):
         return
     required = ("PGHOST", "PGDATABASE", "PGUSER", "PGPASSWORD")
@@ -111,6 +124,7 @@ next_request = 0.0
 
 
 def tmdb(path, config, **params):
+    """GET a TMDB API endpoint, pacing requests and retrying on rate limits or server errors."""
     global next_request
     headers = {"Accept": "application/json", "Authorization": "Bearer " + config["TMDB_ACCESS_TOKEN"]}
     url = f"https://api.themoviedb.org/3/{path}?" + urlencode(params)
@@ -141,6 +155,13 @@ def tmdb(path, config, **params):
 
 
 def expand(db, config, target):
+    """Page through TMDB Discover and store every eligible movie not already saved.
+
+    Discover stops at 500 pages per query, so a search that is too large is split
+    into smaller vote-count ranges, and if one vote count is still too large, into
+    one search per genre. Progress is saved after every batch of pages, so an
+    interrupted run picks up where it stopped.
+    """
     state = metadata(db)
     known = {row[0] for row in db.execute("SELECT tmdb_id FROM movies")}
     if "discover_completed_at" in state or (target is not None and len(known) >= target):
@@ -221,6 +242,7 @@ def expand(db, config, target):
 
 
 def status(db):
+    """Print how many movies came from each source and check that every movie has a genre."""
     total, minimum = db.execute("SELECT count(*), min(vote_count) FROM movies").fetchone()
     sources = dict(db.execute("SELECT source, count(*) FROM movies GROUP BY source"))
     missing_genres = db.execute("""
